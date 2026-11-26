@@ -128,6 +128,21 @@ int main(){
                         // 将任务发送给线程池
                         std::cout << "received " << received_bytes << " bytes" << std::endl;
                         std::string data(buf, received_bytes);
+
+                        // 测试用，展示收到的数据
+                        // 收到数据的十六进制表示
+                        fprintf(stderr, "[recv %zd bytes] ", received_bytes);
+                        for (ssize_t i = 0; i < received_bytes; i++) {
+                            fprintf(stderr, "%02X ", (unsigned char)data[i]);   // 每字节打2位十六进制
+                        }
+                        fprintf(stderr, "\n");
+                        // 收到的数据
+                        fprintf(stderr, "[recv %zd bytes] ", received_bytes);
+                        for (ssize_t i = 0; i < received_bytes; i++) {
+                            unsigned char c = (unsigned char)data[i];
+                            fputc(c >= 32 && c < 127 ? c : '.', stderr);   // 不可打印的换'.'
+                        }
+
                         pool.enqueue(
                             // 把write写成lambda，传进pool里
                             [fd, data = std::move(data)]{

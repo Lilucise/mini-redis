@@ -164,4 +164,63 @@ Ctrl+] → quit
 ### 2026-11-24 · 线程池合并到EchoServer里
 
 - 把ThreadPool变为header-only组件，新建一个thread_pool.h文件，将类及类实现写进入，并加上include guard #ifndef #define #endif
-- 
+- 把write交给线程池
+
+### 2026-11-25 · 复盘线程池合并与测试
+- 测试数据
+指标	      值
+工具	      自研 bench_client（4 线程×4 连接，阻塞 IO，同步往返，6 字节 echo）
+QPS	      21,600（稳态）
+环境日期	   2026-11-25，WSL2，4 worker
+口径	      回显往返，非 RESP 语义；W7 同工具对比
+
+### 2026-11-26 · 复盘涉及知识点
+## A. epoll 体系
+
+- **epoll 三调用**：`epoll_create1(0)` 建实例（内核红黑树=登记正本+就绪链表）；`epoll_ctl(ADD/DEL)` 增删登记卡；`epoll_wait` 取就绪列表（events[] 是内核填的收件箱/出参，`data.fd` 是内核带回的备注）。
+- **vs select/poll**：后者每次调用把全部 fd 拷进内核+线性扫描 O(n)；epoll 登记一次常驻，返回的只有就绪的，O(活跃数)。
+- **LT vs ET**：LT=水平触发，数据没读完每次 wait 都重复通知；ET=边缘触发，只在状态跳变时通知一次（类比硬件中断的上升沿）。ET 性能优势的来源是"不用重复付重复事件的账单"，代价是"读干净"的责任从内核转给用户——必须**循环 read 到 EAGAIN**。TCP 是字节流，无需知道总量，EAGAIN 就是"没得读"的信号。实测 3KB 分包：1024+830+第三次 EAGAIN。
+- **非阻塞是 epoll 的前提**：epoll 通知不保证事件仍有效（accept 竞态客户端断开、read 卡死循环）。
+- **三循环归属**：accept 循环/read 循环/主循环，各对应不同 EAGAIN 出口。
+
+## B. C 库与 socket
+
+- **socket** = 通信端点的句柄，五元组 {协议, 本地IP:端口, 远端IP:端口}；内核靠五元组区分同端口上的不同连接。"套"=两端 socket 通过 TCP 对应成套。
+- **sockaddr_in**：{sin_family=AF_INET, sin_port(网络序), sin_addr(网络序), sin_zero[8]}，共 16 字节。bind/connect 收通用 `sockaddr*` 是 C 时代的**手动多态/类型擦除**：传专用结构、强转通用指针，内核按 family 分派。
+- **头文件分工**：`<sys/socket.h>`=行为层（socket/bind/listen/accept/connect/send/recv/setsockopt）；`<netinet/in.h>`=地址数据结构；`<arpa/inet.h>`=格式转换（inet_addr/pton/ntop + htons 系列）；`<unistd.h>`=系统调用总入口（read/write/close，将来 AOF 的 fsync 也在这）。
+- **read/write vs recv/send**：socket 上等价（read==recv(fd,..,0)）；send/recv 多 flags（MSG_PEEK/MSG_WAITALL/MSG_DONTWAIT/MSG_NOSIGNAL）。**write 向已关连接写会触发 SIGPIPE 默认杀进程**——已知债，W3 处理（MSG_NOSIGNAL 或全局忽略）。
+- **perror 三层**：errno（线程局部，失败才写，成功不清零）→ strerror 编号译人话 → perror = 前缀+译文的打印器。纪律：先查返回值才看 errno。
+- **bind vs connect**：bind=占位（声明主权），connect=出发（阻塞到三次握手完成）。客户端不 bind：临时端口够用且避免冲突，getsockname 可查。
+- **转换门**：IP 进 inet 门（inet_addr 一步完成解析+字节序），端口进 hton 门（htons）。IP 已转网络序，无需再 htonl。
+
+## C. C++ 并发库
+
+- **atomic**：包装类，使单变量单操作原子+全核可见。接口：load/store/fetch_add/exchange/CAS(compare_exchange)。CAS 是无锁编程的心脏。边界：只保证单变量单操作，组合操作仍需锁。压测计数用 atomic 而非 mutex：++ 是读改写三步，竞争会丢计数；atomic 走硬件原子指令（lock xadd），比锁便宜几十倍。
+- **mutex 本体**：两状态原子开关。lock()=原子地"0→非0成功返回；非0则挂起睡眠，解锁时被唤醒重试"。**锁住的不是数据，是自己的状态位；数据保护来自"所有线程遵守同一契约"的纪律**。
+- **竞争与排队**：竞争失败的线程睡眠（不空转、0% CPU），唤醒后**重新竞争**——mutex 只有互斥承诺，**无 FIFO 公平保证**。
+- **效率真相**：锁是纯开销，买到的是正确性。性能来自：临界区短、持锁不干活、竞争概率低。反例（实验 B）：持锁执行任务=4线程退化串行。
+- **lock_guard vs unique_lock**：lock_guard=构造锁析构解、零开销、中途不能解；unique_lock=可中途解/配 cv.wait/可移动。cv.wait 需要"睡时解锁醒时加锁"，只有 unique_lock 干得了——接口硬约束非风格。
+- **condition_variable 契约三律**：①wait 持锁调用且 pred 状态受同一把锁保护；②醒来必须重查 pred（治虚假唤醒**和**通知丢失——notify 落在"检查后睡下前"缝隙里）；③改条件的一方持过同一把锁。wait_for 限时版防永远睡死。
+- **std::function 与类型擦除**：每个 lambda 类型独一无二写不出名字，队列只能一种类型 → 用"运行时小仓库+invoke/destroy 函数指针"替换编译期类型信息，对外只留统一接口。同款思想：sockaddr（手动版）、虚函数（继承版）。代价：间接调用一跳+闭包堆分配+无法内联 → 每秒2万次 enqueue 的固定税；热点出路是模板化任务队列（muduo 方案）。
+- **functional 其他**：bind+占位符（旧主流，已被 lambda 取代）、ref/cref、std::hash 也住这。
+- **emplace_back(worker)**：就地构造，线程启动一次归容器管。`emplace_back(thread(worker))` 编译不过——thread 禁止拷贝（两个对象管一个线程=灾难），只能 move；直接 emplace 参数最清晰。凡 `emplace_back(X(args))` 都是绕路。
+
+## D. 架构与语义
+
+- **buf vs string**：buf=原料容器（裸字节、无长度、无所有权，read/write 必须3参因为 C 接口只见字节）；string=成品（有长度、管内存）。`string data(buf, bytes)` 只取前 bytes 字节——buf 尾部是旧残留。惯例：栈上 buf 接收 → string 接管 → move 进任务。
+- **lambda 捕获**：lambda=匿名类对象，捕获的变量是它的成员，创建那一刻冻结值（拷贝）或引用。`[fd, data=std::move(data)]` 右边是外层局部变量，所有权转移进闭包 O(1)。任务要跨线程存活，必须带上下文；`[&]` 在跨线程场景=dangling reference 事故，禁止。
+- **move 三棒接力（全链零拷贝 1KB）**：main 诞生 data → move 进闭包 → move 进队列 → worker `move(front)+pop()`（front 只看不给所有权，move 拿走内容留空壳，pop 扔空壳）。move 只搬指针，源变空壳。
+- **架构命名：半同步半反应堆（Half-Sync/Half-Reactive）**——主线程=Reactor（epoll_wait+accept+ET read，只干 I/O 事件），worker=同步干活，任务队列衔接。主线程不把 read 丢给 worker：epoll 通知绑定注册线程节奏，ET 循环必须榨干，read 留主线程；主线程是全系统咽喉，阻塞一毫秒所有连接等一毫秒。
+- **RAII 三个化身**：lock_guard/unique_lock（异常安全白送）；thread 是反例（析构 terminate，C++20 jthread 是官方 RAII 版）；**fd 是下一个 RAII 目标**（手动 close 漏一处就泄漏→EMFILE，方向：FdGuard 类）。
+
+## 面试总纲（90 秒叙事）
+
+> 我实现了一个 mini Redis 的网络层。**接入层**用 epoll ET 模式管理大量连接，主线程事件循环 accept + 循环 read 到 EAGAIN；**计算层**用自研线程池处理回写，任务用 std::function 类型擦除统一类型，队列用 mutex+condition_variable 同步（wait 带 pred 防虚假唤醒与通知丢失），线程间传数据全靠 move 语义零拷贝；架构上是 Half-Sync/Half-Reactive：单 Reactor 线程处理 I/O + 工作线程同步执行。**测试层**自研多线程压测客户端（redis-benchmark/wrk 按协议验收无法测哑回显），atomic 计数测出基线 QPS≈2.2万。过程中验证过 ET 循环对 3KB 分包的拯救（1024+830+EAGAIN），做过去掉 pred 检查、持锁执行任务等破坏性实验来理解并发陷阱。下一步是 RESP 协议层。
+
+**追问弹药库**（每个词都可展开三分钟）：
+- ET/LT → 上升沿类比 + 重复事件账单归属
+- 虚假唤醒 → pred 治两病：假唤醒+通知丢失
+- mutex → 锁状态位不锁数据；契约论；无 FIFO；开销与临界区
+- 类型擦除 → 小仓库+函数指针；sockaddr/虚函数同源；间接调用+堆分配的税
+- move → 三棒接力零拷贝；front/pop 所有权交接
+- QPS 21600 → 同步往返模型口径，W3/W7 同工具对比
