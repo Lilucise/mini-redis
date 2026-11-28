@@ -1,6 +1,8 @@
+#include <cctype>
 #include <iostream>
 
 #include "thread_pool.h"
+#include "resp.h"
 
 #include <sys/socket.h>    // socket/bind/listen/accept
 #include <sys/epoll.h>
@@ -10,7 +12,11 @@
 #include <cstdio>          // perror
 #include <cstring>         // str
 #include <fcntl.h>         // fcntl
+#include <algorithm>       // algorithm
+
+#include <vector>          // vector
 #include <string>          // string
+#include <map>             // map
 
 // 最大事件数
 constexpr int MAX_EVENTS = 1024; 
@@ -79,6 +85,11 @@ int main(){
     ThreadPool pool(4);
     std::cout << "thread pool: 4 workers" << std::endl;
 
+    // 缓存池！
+    std::map<int,std::string> buffers;
+    
+    std::cout << "====Initialize Over====" << std::endl;
+
     // 事件循环
     // 轮流处理已握手数据
     while(true){
@@ -125,31 +136,52 @@ int main(){
                 while(true){
                     ssize_t received_bytes = read(fd, buf, sizeof(buf)); // read(accepted_fd, rd_to, buf_size);
                     if(received_bytes > 0){
-                        // 将任务发送给线程池
+                        // 输出read结果
                         std::cout << "received " << received_bytes << " bytes" << std::endl;
-                        std::string data(buf, received_bytes);
+                        // 数据缓存进缓存池
+                        buffers[fd].append(buf, received_bytes);
+                        std::string& buf_ref = buffers[fd];
 
-                        // 测试用，展示收到的数据
-                        // 收到数据的十六进制表示
-                        fprintf(stderr, "[recv %zd bytes] ", received_bytes);
-                        for (ssize_t i = 0; i < received_bytes; i++) {
-                            fprintf(stderr, "%02X ", (unsigned char)data[i]);   // 每字节打2位十六进制
-                        }
-                        fprintf(stderr, "\n");
-                        // 收到的数据
-                        fprintf(stderr, "[recv %zd bytes] ", received_bytes);
-                        for (ssize_t i = 0; i < received_bytes; i++) {
-                            unsigned char c = (unsigned char)data[i];
-                            fputc(c >= 32 && c < 127 ? c : '.', stderr);   // 不可打印的换'.'
-                        }
+                        // 处理数据
+                        std::string reply;                      // 回复
+                        AgreementResult prev;                   // 上个循环的解析状态
+                        std::vector<std::string> data_paras;    // 解析后的数据段
 
-                        pool.enqueue(
-                            // 把write写成lambda，传进pool里
-                            [fd, data = std::move(data)]{
-                                ssize_t w = write(fd, data.data(), data.size());   // write(accepted_fd, wr_from, wr_len);
-                                if(w == -1) perror("write in worker error");
+                        // 循环解析传入的数据
+                        while( (prev = Agreement(buf_ref, data_paras)) == AgreementResult::OK){
+                            // 跳过空行
+                            if(data_paras.empty()) continue;
+                            std::transform(data_paras[0].begin(), data_paras[0].end(), data_paras[0].begin(), ::tolower);
+                            // 如果第一段为set，则传回OK
+                            if(data_paras[0] == "set"){
+                                reply = "+OK\r\n";
                             }
-                        );
+                            // 如果不在指令表中，则ERROR
+                            else{
+                                reply = "-ERR unknown command\r\n";
+                            }
+                            // 将任务发送给线程池
+                            pool.enqueue(
+                                // 把write写成lambda，传进pool里
+                                [fd, reply = std::move(reply)]{
+                                    ssize_t w = write(fd, reply.data(), reply.size());   // write(accepted_fd, wr_from, wr_len);
+                                    if(w == -1) perror("write in worker error");
+                                }
+                            );
+                        }
+                        // 如果异常，则清空该连接的缓冲
+                        if(prev == AgreementResult::Error){
+                            reply = "-ERR unknown command\r\n";
+                            // 发送回复
+                            pool.enqueue(
+                                [fd, reply = std::move(reply)]{
+                                    ssize_t w = write(fd, reply.data(), reply.size());
+                                    if(w == -1) perror("write in worker error");
+                                }
+                            );
+                            buffers[fd].clear();
+                        }
+                        // 如果传输中断，则下一次传输续上缓冲
                         continue;
                     }
                     if(received_bytes == 0){

@@ -1,6 +1,4 @@
 #include "resp.h"
-// 编写完成后迁移到resp.h
-#include <string>
 
 // 读取被截断则返回false
 bool read_num(const std::string& buf, size_t len, size_t& cur, size_t& target){
