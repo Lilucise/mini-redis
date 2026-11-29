@@ -145,7 +145,7 @@ int main(){
                         // 处理数据
                         std::string reply;                      // 回复
                         AgreementResult prev;                   // 上个循环的解析状态
-                        std::vector<std::string> data_paras;    // 解析后的数据段
+                        std::vector<std::string> data_paras;    // 解析后的数据段，仅用于接收解析后的数据
 
                         // 循环解析传入的数据
                         while( (prev = Agreement(buf_ref, data_paras)) == AgreementResult::OK){
