@@ -81,6 +81,7 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
                     break;
                 default:
                     word += buf[cur_byte];
+                    if(word.size() > MAX_ARG_LEN) return AgreementResult::Error;
             }
             cur_byte++;
             // 目前只看'\n'
