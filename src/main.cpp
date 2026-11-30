@@ -13,8 +13,7 @@
 #include <cstdio>          // perror
 #include <cstring>         // str
 #include <fcntl.h>         // fcntl
-#include <csignal>          // signal
-#include <algorithm>       // algorithm
+#include <csignal>         // signal
 
 #include <vector>          // vector
 #include <string>          // string
@@ -157,29 +156,11 @@ int main(){
 
                         // 循环解析传入的数据
                         while( (prev = Agreement(buf_ref, data_paras)) == AgreementResult::OK){
-                            // 跳过空行
-                            if(data_paras.empty()) continue;
-                            std::transform(data_paras[0].begin(), data_paras[0].end(), data_paras[0].begin(), ::tolower);
-                            // 如果第一段为set，则传回OK
-                            if(data_paras[0] == "set"){
-                                if(data_paras.size() == 3){
-                                    mini_redis.set(data_paras[1],data_paras[2]);
-                                    reply = "+OK\r\n";
-                                }
-                                else
-                                    reply = "-ERR wrong number of arguments for 'set' commend\r\n";  
-                            }
-                            else if(data_paras[0] == "get"){
-                                if(data_paras.size() == 2)
-                                    mini_redis.get(data_paras[1], reply);
-                                else
-                                    reply = "-ERR wrong number of arguments for 'get' commend\r\n";
-                            }
-                            // 如果不在指令表中，则ERROR
-                            else{
-                                reply = "-ERR unknown command\r\n";
-                            }
+                            // 让mini_redis处理命令
+                            reply = mini_redis.handle_commend(data_paras);
+
                             fprintf(stderr, "[reply %zu bytes] %s\n", reply.size(), reply.c_str());
+                            
                             // 将任务发送给线程池
                             pool.enqueue(
                                 // 把write写成lambda，传进pool里
