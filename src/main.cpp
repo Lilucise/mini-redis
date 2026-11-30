@@ -3,6 +3,7 @@
 
 #include "thread_pool.h"
 #include "resp.h"
+#include "mini_redis.h"
 
 #include <sys/socket.h>    // socket/bind/listen/accept
 #include <sys/epoll.h>
@@ -12,6 +13,7 @@
 #include <cstdio>          // perror
 #include <cstring>         // str
 #include <fcntl.h>         // fcntl
+#include <csignal>          // signal
 #include <algorithm>       // algorithm
 
 #include <vector>          // vector
@@ -64,6 +66,9 @@ int main(){
     int listen_check = listen(listen_fd, 128);     // 128是握手后未accept的排队上限
     if(listen_check == -1) {perror("listen error"); return 1;}
 
+    //
+    signal(SIGPIPE, SIG_IGN);   // SIG_IGN->忽略这个信号
+
     // 创建epoll
     int epfd = epoll_create1(0);
     if(epfd == -1) {perror("epoll error"); return 1;}
@@ -87,6 +92,9 @@ int main(){
 
     // 缓存池！
     std::map<int,std::string> buffers;
+
+    // 数据库！
+    MiniRedis mini_redis;
     
     std::cout << "====Initialize Over====" << std::endl;
 
@@ -154,12 +162,24 @@ int main(){
                             std::transform(data_paras[0].begin(), data_paras[0].end(), data_paras[0].begin(), ::tolower);
                             // 如果第一段为set，则传回OK
                             if(data_paras[0] == "set"){
-                                reply = "+OK\r\n";
+                                if(data_paras.size() == 3){
+                                    mini_redis.set(data_paras[1],data_paras[2]);
+                                    reply = "+OK\r\n";
+                                }
+                                else
+                                    reply = "-ERR wrong number of arguments for 'set' commend\r\n";  
+                            }
+                            else if(data_paras[0] == "get"){
+                                if(data_paras.size() == 2)
+                                    mini_redis.get(data_paras[1], reply);
+                                else
+                                    reply = "-ERR wrong number of arguments for 'get' commend\r\n";
                             }
                             // 如果不在指令表中，则ERROR
                             else{
                                 reply = "-ERR unknown command\r\n";
                             }
+                            fprintf(stderr, "[reply %zu bytes] %s\n", reply.size(), reply.c_str());
                             // 将任务发送给线程池
                             pool.enqueue(
                                 // 把write写成lambda，传进pool里
