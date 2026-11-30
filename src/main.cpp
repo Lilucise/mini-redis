@@ -172,7 +172,7 @@ int main(){
                         }
                         // 如果异常，则清空该连接的缓冲
                         if(prev == AgreementResult::Error){
-                            reply = "-ERR unknown command\r\n";
+                            reply = "-ERR protocol error\r\n";
                             // 发送回复
                             pool.enqueue(
                                 [fd, reply = std::move(reply)]{

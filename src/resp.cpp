@@ -2,8 +2,8 @@
 
 constexpr size_t MAX_ARG_LEN = 64ULL * 1024 * 1024;
 
-// 读取被截断则返回false
-bool read_num(const std::string& buf, size_t len, size_t& cur, size_t& target){
+// 读取被截断则返回false （信息不够了，换用Enum / 可以升级成trycatch吗）
+ReadResult read_num(const std::string& buf, size_t len, size_t& cur, size_t& target){
     bool n_flag = false;
     std::string num_str;
     while(cur < len){
@@ -12,17 +12,17 @@ bool read_num(const std::string& buf, size_t len, size_t& cur, size_t& target){
         cur++;
         // 目前只看'\n'
         if(n_flag){
-            if(num_str.empty()) return false;
+            if(num_str.empty()) return ReadResult::Error; // 输入为空错误
             size_t  val = 0;
             for(char c:num_str){
                 val = val * 10 + (c - '0');
-                if(val > MAX_ARG_LEN) return false;
+                if(val > MAX_ARG_LEN) return ReadResult::Error; // 输入值过大异常
             }
             target = val;
             break;
         }
     }
-    return n_flag;
+    return n_flag ? ReadResult::OK : ReadResult::Incomplete; // 完成或截断
 }
 
 AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
@@ -38,8 +38,11 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
         size_t cur_byte = 1;
         size_t para_num = 0;
 
+        ReadResult rd_pnum = read_num(buf, buf.size(), cur_byte, para_num);
+
         // 截断处理
-        if(!read_num(buf, buf.size(), cur_byte, para_num)) return AgreementResult::Incomplete;
+        if(rd_pnum == ReadResult::Incomplete) return AgreementResult::Incomplete;
+        else if(rd_pnum == ReadResult::Error) return AgreementResult::Error;
         // 段过多处理
         if(para_num > 1024) return AgreementResult::Error;
 
@@ -48,9 +51,12 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
             size_t para_len = 0;
             // 数组越界与格式检查
             if(cur_byte >= buf.size() || buf[cur_byte] != '$') return AgreementResult::Error;
+            // 取数
+            ReadResult rd_plen = read_num(buf, buf.size(), cur_byte, para_len);
             // 取数截断检查
-            if(!read_num(buf, buf.size(), cur_byte, para_len)) return AgreementResult::Incomplete;
-            
+            if(rd_plen == ReadResult::Incomplete) return AgreementResult::Incomplete;
+            else if(rd_plen == ReadResult::Error) return AgreementResult::Error;
+
             size_t para_end = cur_byte + para_len;
             if(para_len > MAX_ARG_LEN) return AgreementResult::Error;
 
@@ -63,7 +69,7 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
             // 前面的检查已经覆盖最后没有"\r\n"的情况
         }
         buf.erase(0, cur_byte);
-        return  AgreementResult::OK;
+        return AgreementResult::OK;
     }
     else{
         // inline模式
@@ -74,6 +80,8 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
             switch(buf[cur_byte]){
                 case '\n':
                     n_flag = true;
+                    break;
+                case '\r':
                     break;
                 case ' ':
                     if(word.size() != 0) argv.push_back(word);

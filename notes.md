@@ -243,3 +243,6 @@ QPS	      21,600（稳态）
 - 新增数据结构：缓冲池 buffers std::map<int,std::string>; 解析结果 data_paras std::vector<std::string>;
 - 表达式 a = b + c 的值是a，也就是b+c的结果
 - 目前读取只需要读解析结果的开头（仅判断指令类型），接收上限是1024段参数，单个参数长度不超过64MB(64 * 1024 * 1024)
+
+### 2026-11-30 · MiniRedis
+- 存储层/命令层：mini-redis
