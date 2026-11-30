@@ -40,6 +40,14 @@ MiniRedis::MiniRedis(){
             return ":" + std::to_string(del_num) + "\r\n";
         }
     };
+    // ping命令
+    cmd_table_["ping"] = [this](const std::vector<std::string>& argv) -> std::string {
+        if(argv.size() != 1)
+            return "-ERR wrong number of arguments for 'set' command\r\n";
+        else{
+            return "+PONG\r\n";
+        }
+    };
 }
 
 std::string MiniRedis::handle_commend(const std::vector<std::string>& argv){

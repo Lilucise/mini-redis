@@ -12,8 +12,8 @@
 
 #include <iostream>
 
-std::atomic<uint64_t> total_ops{0}; //定义？
-std::atomic<bool> stop_flag{false};
+std::atomic<uint64_t> total_ops{0}; // 原子uint
+std::atomic<bool> stop_flag{false}; // 原子bool
 
 int worker(){
     int conn_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -37,6 +37,7 @@ int worker(){
     char* rbuf[128];
     
     while(!stop_flag){
+        // 向server发送ping
         if(send(conn_fd, req, req_len, 0) == -1){
             perror("send error");
             break;
@@ -44,7 +45,7 @@ int worker(){
 
         size_t got = 0;
         while(got < req_len){
-            size_t recv_B = recv(conn_fd, rbuf + got, req_len - got, 0); //?
+            size_t recv_B = recv(conn_fd, rbuf + got, req_len + 1 - got, 0); // 接收回复
 
             if(recv_B == 0){
                 perror("recv error");
