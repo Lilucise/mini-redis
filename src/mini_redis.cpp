@@ -1,25 +1,52 @@
 #include "mini_redis.h"
 
+static bool all_digits(const std::string& s) {
+    if (s.empty()) return false;
+    return std::all_of(s.begin(), s.end(),[](unsigned char c){ return std::isdigit(c); });
+}
+
 MiniRedis::MiniRedis(){
     // 构造命令表
     // =====string=====
     // set命令 (set key : value)
     cmd_table_["set"] = [this](const std::vector<std::string>& argv) -> std::string {
-        if(argv.size() != 3)
+        if(argv.size() != 3 && argv.size() != 5)
             return "-ERR wrong number of arguments for 'set' command\r\n";
+        else if(argv.size() == 5){
+            std::string EX = argv[3];
+            std::transform(
+                EX.begin(),                                
+                EX.end(),                                     
+                EX.begin(),                                    
+                [](unsigned char c){ return std::tolower(c); }
+            );
+            if(EX != "ex")
+                return "-ERR syntax error\r\n";
+
+            // 读取传入的EX*
+            if(!all_digits(argv[4])) return "-ERR value is not an integer or out of range\r\n";
+            int64_t exist_time = static_cast<int64_t>(std::stoi(argv[4]));
+            if(exist_time <= 0) return "-ERR value is not an integer or out of range\r\n";
+            
+            // 取当前时间(ms)
+            int64_t now_ms = check_time();
+
+            db_[argv[1]] = {argv[2], now_ms + exist_time * 1000};
+            return "+OK\r\n";
+        }
         else{
-            db_[argv[1]].value = argv[2];
+            db_[argv[1]] = {argv[2], 0};
             return "+OK\r\n";
         }
     };
     // get命令 (get value by key)
     cmd_table_["get"] = [this](const std::vector<std::string>& argv) -> std::string {
         if(argv.size() != 2)
-            return "-ERR wrong number of arguments for 'set' command\r\n";
+            return "-ERR wrong number of arguments for 'get' command\r\n";
         else{
-            auto it = db_.find(argv[1]);
-            if(it != db_.end()){
-                return "$" + std::to_string(it->second.value.size()) + "\r\n" + it->second.value + "\r\n";
+            auto e = find_alive(argv[1]);
+            if(e != nullptr){
+                return "$" + std::to_string(e->value.size()) + "\r\n" + e->value + "\r\n";
             }else{
                 return "$-1\r\n";
             }
@@ -28,7 +55,7 @@ MiniRedis::MiniRedis(){
     // del命令 (delete key : value)
     cmd_table_["del"] = [this](const std::vector<std::string>& argv) -> std::string {
         if(argv.size() < 2)
-            return "-ERR wrong number of arguments for 'set' command\r\n";
+            return "-ERR wrong number of arguments for 'del' command\r\n";
         else{
             int del_num = 0;
             for(size_t i = 1; i < argv.size(); i++){
@@ -41,7 +68,7 @@ MiniRedis::MiniRedis(){
             return ":" + std::to_string(del_num) + "\r\n";
         }
     };
-    // keys命令 (get significant keys)
+    // keys命令 (get significant keys)*
     cmd_table_["keys"] = [this](const std::vector<std::string>& argv) -> std::string {
         if(argv.size() != 2){
             return "-ERR wrong number of arguments for 'keys' command\r\n";
@@ -69,22 +96,22 @@ MiniRedis::MiniRedis(){
         }else{
             int exist_num = 0;
             for(int i = 1; i < argv.size(); i++){
-                auto it = db_.find(argv[i]);
-                if(it != db_.end()){
+                auto e = find_alive(argv[i]);
+                if(e != nullptr){
                     exist_num++;
                 }
             }
             return ":" + std::to_string(exist_num) + "\r\n";
         }
     };
-    // append命令 (append value at old value by key)
+    // append命令 (append value at old value by key)*
     cmd_table_["append"] = [this](const std::vector<std::string>& argv) -> std::string {
         if(argv.size() != 3){
             return "-ERR wrong number of arguments for 'append' command\r\n";
         }else{
-            auto it = db_.find(argv[1]);
-            if(it != db_.end()){
-                it->second.value += argv[2];
+            auto e = find_alive(argv[1]);
+            if(e != nullptr){
+                e->value += argv[2];
             }else{
                 db_[argv[1]].value = argv[2];
             }
@@ -97,9 +124,9 @@ MiniRedis::MiniRedis(){
             return "-ERR wrong number of arguments for 'strlen' command\r\n";
         }else{
             int len = 0;
-            auto it = db_.find(argv[1]);
-            if(it != db_.end()){
-                len = it->second.value.size();
+            auto e = find_alive(argv[1]);
+            if(e != nullptr){
+                len = e->value.size();
             }
             return ":" + std::to_string(len) + "\r\n";
         }
@@ -132,4 +159,24 @@ std::string MiniRedis::handle_commend(const std::vector<std::string>& argv){
     if(it == cmd_table_.end())
         return "-ERR unknown command " + argv[0] +"\r\n";
     return it->second(argv);    // function(argv)调用function
+}
+
+MiniRedis::Entry* MiniRedis::find_alive(const std::string& key){
+    auto it = db_.find(key);
+    if(it == db_.end()) return nullptr;
+    if(is_expired(it->second)){
+        db_.erase(it);
+        return nullptr;
+    }
+    return &it->second;
+}
+
+bool MiniRedis::is_expired(const Entry& e){
+    if(e.expire_at == 0) return false;
+    int64_t now_ms = check_time();
+    return now_ms >= e.expire_at;
+}
+
+int64_t MiniRedis::check_time(){
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
