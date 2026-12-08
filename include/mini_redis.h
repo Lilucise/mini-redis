@@ -11,6 +11,14 @@
 // 别名，用Handler表示function<string(const vector<string>)&>
 using Handler = std::function<std::string(const std::vector<std::string>&)>;
 
+// 用Entry来同时保存值和过期时间，形成原子变量，每次变化只需要处理Entry
+struct Entry{
+    std::string value;  // 值
+    int64_t expire_at;  // 过期时间
+};
+
+using Entry = struct Entry;
+
 class MiniRedis{
 public:
     MiniRedis();    // 构造命令表
@@ -18,7 +26,7 @@ public:
 
 private:
     std::unordered_map<std::string, Handler> cmd_table_;            // 命令表，key(cmd)->value(function)
-    std::unordered_map<std::string, std::string> db_;               // 键值数据库，key->value
+    std::unordered_map<std::string, Entry> db_;               // 键值数据库，key->value
 };
 
 #endif
