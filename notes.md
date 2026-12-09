@@ -314,3 +314,50 @@ redis-cli 编码 RESP → TCP → 内核接收缓冲区
 5. **缓冲区统一解决粘包半包**：Incomplete 零消费，天然抗 TCP 任意切分
 6. **主线程同步执行命令**：与真 Redis 同款选择，db_ 天然无锁，省掉并发控制开销
 7. **可量化**：基线 17k QPS（4 连接 PING 全协议栈），W7 有对比锚点
+
+## 2026-12-8 · 命令补全 + 过期机制 + 单线程执行论证
+
+### 1. 本次改动
+
+1. 新命令：keys（首个数组回复 *N）、flushall、exists/append/strlen（三个:N整数回复）、set EX
+2. Entry 结构：db_ 从 map<string,string> 升级为 map<string,Entry{value,expire_at}>
+3. find_alive(key)：统一活key入口——一次find+过期判断+残骸清理；is_expired/check_time static工具函数
+4. keys 两步走：先收集活key名，遍历完统一删过期的（避免遍历中erase=迭代器失效UB）
+5. set 全量覆盖：无论带不带EX，expire_at 一并重置（覆盖=复活）
+6. Entry 嵌套为 MiniRedis 私有类型（最小可见性：内部实现细节不外泄，保留换实现自由）
+
+### 2. 设计决策：过期时间存 Entry（方案B）而非平行 map（方案A）
+
+理由：不变量内聚——值和过期时间同生共死（一次赋值、一次erase），不存在"写了值忘写时间/删了值忘了删时间"的中间态；A方案两容器同步全靠自律。注意边界：Entry消除的是逻辑上的部分更新，不提供crash原子性（那是W6 AOF的事）。
+EX协议层单位=秒，存储层=绝对截止时间戳(now_ms + s*1000)——存截止时刻零维护，惰性删除的前提。时间源必须 steady_clock（单调，免疫NTP回拨）。
+
+### 3. 踩坑与修复（review抓出的）
+
+- `argv.size()!=3 || argv.size()!=5` 恒真——德摩根：取反时||必须翻&&
+- lambda的size==5分支掉出末尾没return——返回string的函数不return=UB
+- stoi("abc")直接抛invalid_argument没接=crash——先验纯数字再转；pos参数是size_t*
+- 普通set只改value没重置expire_at——覆盖语义破了一半，改整体赋值{value, 0}
+- 编译四连：嵌套类型出类要挂姓MiniRedis::Entry；static只在类内声明写；static函数不能调非static（check_time本就该static）；steady_clock住在std::chrono里
+- 错误消息里命令名忘改（'set'出现在keys的报错里）——复制粘贴债
+
+### 4. 5.4 压轴论证：命令执行为什么留主线程（Redis本尊同款选择）
+
+结论：read/epoll/命令执行全留主线程串行，线程池只管write。
+① 命令是哈希表上的微秒级内存操作，多线程化收益≈0
+② 并发访问db_（非线程安全容器，并发读写=UB）必须加锁；4个worker在锁上排队=等效串行，还倒贴4份线程调度开销——负优化
+③ 串行执行天然保证命令顺序=日志顺序，W6的AOF重放才和真实历史一致；还省掉全部锁代码
+平衡句：线程池不是没用——write是慢操作且回复入队前已拼成不可变字符串，无共享数据竞争；线程池管I/O，不管计算。
+Redis单线程扛10万QPS的原因：瓶颈在网络I/O（epoll解决），不在命令计算。
+
+### 5. 验收
+
+- 过期全套：ex abc/ex 0 拒绝✓、过期后get nil/exists 0/append从零创建✓、keys遍历中惰性清理✓、覆盖重置expire_at✓、无EX永不过期✓
+- 回归：半包/粘包/ping✓；QPS≈17000（与W4持平，过期机制零成本）
+- tag v0.7
+
+### 6. read/epoll 在主线程，命令执行（handle_command）也在主线程，只有 write 丢进了 4 线程池。要不要把命令执行也下沉到线程池？
+- 命令执行留在主线程串行
+- 因为命令执行底层使用哈希表，是微秒级的内存操作，多线程优化收益极低
+- 并发访问需要加锁维护数据一致性，4个worker在锁上排队，还需要额外花费调度开销，这是一个负优化
+- 串行执行能保证命令顺序，和日志顺序一致
+- 当前mini_redis的瓶颈在网络I/O，命令执行效率很高，当前QPS约1.7w/s
