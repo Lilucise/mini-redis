@@ -25,7 +25,7 @@ ReadResult read_num(const std::string& buf, size_t len, size_t& cur, size_t& tar
     return n_flag ? ReadResult::OK : ReadResult::Incomplete; // 完成或截断
 }
 
-AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
+AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv, std::string* raw_out){
     // 处理空包
     if(buf.empty()) return AgreementResult::Incomplete;
 
@@ -68,6 +68,7 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
             argv.push_back(word);
             // 前面的检查已经覆盖最后没有"\r\n"的情况
         }
+        *raw_out = buf.substr(0, cur_byte);
         buf.erase(0, cur_byte);
         return AgreementResult::OK;
     }
@@ -96,6 +97,7 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv){
             if(n_flag){
                 if(word.size() != 0) argv.push_back(word);
                 word.clear();
+                *raw_out = buf.substr(0, cur_byte);
                 buf.erase(0,cur_byte);
                 return AgreementResult::OK;
             }

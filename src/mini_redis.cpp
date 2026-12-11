@@ -140,10 +140,17 @@ MiniRedis::MiniRedis(){
         else{
             return "+PONG\r\n";
         }
-    };    
+    };
+    
+    // 初始化AOF
+    aof_fd_ = -1;
 }
 
-std::string MiniRedis::handle_commend(const std::vector<std::string>& argv){
+MiniRedis::~MiniRedis(){
+    if(aof_fd_ >= 0) ::close(aof_fd_);
+}
+//*需要修改直到命令错误不被记录
+std::string MiniRedis::handle_commend(const std::vector<std::string>& argv, bool& IsWrite){
     if(argv.empty()) return "";
     std::string cmd = argv[0];
     // 将命令名改为小写
@@ -156,8 +163,11 @@ std::string MiniRedis::handle_commend(const std::vector<std::string>& argv){
     // find()返回迭代器，如果没找到返回end()
     // 迭代器->sencond就是目标键的值
     auto it = cmd_table_.find(cmd);
-    if(it == cmd_table_.end())
+    if(it == cmd_table_.end()){
+        IsWrite = false;
         return "-ERR unknown command " + argv[0] +"\r\n";
+    }
+    IsWrite = IsWriteCommand(cmd);
     return it->second(argv);    // function(argv)调用function
 }
 
@@ -179,4 +189,27 @@ bool MiniRedis::is_expired(const Entry& e){
 
 int64_t MiniRedis::check_time(){
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool MiniRedis::OpenAof(const std::string& path){
+    aof_fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if(aof_fd_ < 0) {
+        perror("open aof error");
+        return false;
+    }
+    return true;
+}
+
+bool MiniRedis::IsWriteCommand(const std::string& cmd){
+    return cmd == "set" || cmd == "del" || cmd == "append" || cmd == "flushall";
+}
+
+void MiniRedis::AppendLog(const std::string& raw){
+    if(aof_fd_ < 0) return;
+    ssize_t wr_num = ::write(aof_fd_, raw.data(), raw.size());
+    if(wr_num < 0) {
+        perror("AOF error");
+        return;
+    }
+    ::fsync(aof_fd_);
 }
