@@ -160,17 +160,13 @@ int main(){
                         // 处理数据
                         std::string reply;                      // 回复
                         std::string raw_line;                   // 原始字节流                        
-                        bool IsWrite = false;                   // 该命令是否为写命令
                         AgreementResult prev;                   // 上个循环的解析状态
                         std::vector<std::string> data_paras;    // 解析后的数据段，仅用于接收解析后的数据
 
                         // 循环解析传入的数据
                         while( (prev = Agreement(buf_ref, data_paras, &raw_line)) == AgreementResult::OK){
                             // 让mini_redis处理命令
-                            reply = mini_redis.handle_commend(data_paras, IsWrite);
-                            // 如果是写命令，则将原始字节流写入日志
-                            if(IsWrite)
-                                mini_redis.AppendLog(raw_line);
+                            mini_redis.execute_command(data_paras, reply, raw_line);
 
                             fprintf(stderr, "[reply %zu bytes] %s\n", reply.size(), reply.c_str());
                             
@@ -198,7 +194,9 @@ int main(){
                         // 如果传输中断，则下一次传输续上缓冲
                         continue;
                     }
+                    // 输入为空
                     if(received_bytes == 0){
+                        buffers[fd].clear();
                         epoll_ctl(epfd, EPOLL_CTL_DEL, fd, nullptr);
                         close(fd);
                         break;
@@ -215,6 +213,7 @@ int main(){
                     }
 
                     // 异常情况
+                    buffers[fd].clear();
                     epoll_ctl(epfd, EPOLL_CTL_DEL, fd, nullptr);
                     close(fd);
                     break;

@@ -1,6 +1,7 @@
 #include "mini_redis.h"
 
 static bool all_digits(const std::string& s) {
+    // 判断s是不是全是数字字符
     if (s.empty()) return false;
     return std::all_of(s.begin(), s.end(),[](unsigned char c){ return std::isdigit(c); });
 }
@@ -23,8 +24,9 @@ MiniRedis::MiniRedis(){
             if(EX != "ex")
                 return "-ERR syntax error\r\n";
 
-            // 读取传入的EX*
-            if(!all_digits(argv[4])) return "-ERR value is not an integer or out of range\r\n";
+            // 读取传入的EX
+            // EX值必须全数字
+            if(!all_digits(argv[4]) || argv[4].size() > 10) return "-ERR value is not an integer or out of range\r\n";
             int64_t exist_time = static_cast<int64_t>(std::stoi(argv[4]));
             if(exist_time <= 0) return "-ERR value is not an integer or out of range\r\n";
             
@@ -68,26 +70,25 @@ MiniRedis::MiniRedis(){
             return ":" + std::to_string(del_num) + "\r\n";
         }
     };
-    // keys命令 (get significant keys)*
+    // keys命令 (get significant keys)
     cmd_table_["keys"] = [this](const std::vector<std::string>& argv) -> std::string {
-        if(argv.size() != 2){
+        if(argv.size() != 2)
             return "-ERR wrong number of arguments for 'keys' command\r\n";
-        }else{
-            std::string reply = "*" + std::to_string(db_.size()) + "\r\n";
-            for(const auto& [key, value] : db_){
-                reply += "$" + std::to_string(key.size()) + "\r\n" + key + "\r\n";
-            }
-            return reply;
+        std::string body;
+        int alive_num = 0;
+        for(const auto& [key, value] : db_){
+            if(is_expired(value)) continue;
+            body += "$" + std::to_string(key.size()) + "\r\n" + key + "\r\n";
+            alive_num++;
         }
+        return "*" + std::to_string(alive_num) + "\r\n" + body;
     };
     // flushall命令 (delete all key : value)
     cmd_table_["flushall"] = [this](const std::vector<std::string>& argv) -> std::string {
-        if(argv.size() != 1){
+        if(argv.size() != 1)
             return "-ERR wrong number of arguments for 'flushall' command\r\n";
-        }else{
-            db_.clear();
-            return "+OK\r\n";
-        }
+        db_.clear();
+        return "+OK\r\n";
     };
     // exist命令 (detect if keys exists)
     cmd_table_["exists"] = [this](const std::vector<std::string>& argv) -> std::string {
@@ -95,7 +96,7 @@ MiniRedis::MiniRedis(){
             return "-ERR wrong number of arguments for 'exists' command\r\n";
         }else{
             int exist_num = 0;
-            for(int i = 1; i < argv.size(); i++){
+            for(size_t i = 1; i < argv.size(); i++){
                 auto e = find_alive(argv[i]);
                 if(e != nullptr){
                     exist_num++;
@@ -149,8 +150,26 @@ MiniRedis::MiniRedis(){
 MiniRedis::~MiniRedis(){
     if(aof_fd_ >= 0) ::close(aof_fd_);
 }
-//*需要修改直到命令错误不被记录
-std::string MiniRedis::handle_commend(const std::vector<std::string>& argv, bool& IsWrite){
+
+void MiniRedis::execute_command(const std::vector<std::string>& argv, std::string& reply, std::string& raw){
+    // 执行、写日志
+    if(argv.empty()) return;
+    std::string cmd = argv[0];
+    // 将命令名改为小写
+    std::transform(
+        cmd.begin(),
+        cmd.end(),
+        cmd.begin(),
+        [](unsigned char c){ return std::tolower(c); }
+    );
+    reply = handle_command(argv);
+    // 如果成功写入，则增加日志
+    if(IsWriteCommand(cmd) && reply[0] != '-')
+        AppendLog(raw);
+}
+
+std::string MiniRedis::handle_command(const std::vector<std::string>& argv){
+    // 查表、执行
     if(argv.empty()) return "";
     std::string cmd = argv[0];
     // 将命令名改为小写
@@ -164,10 +183,8 @@ std::string MiniRedis::handle_commend(const std::vector<std::string>& argv, bool
     // 迭代器->sencond就是目标键的值
     auto it = cmd_table_.find(cmd);
     if(it == cmd_table_.end()){
-        IsWrite = false;
         return "-ERR unknown command " + argv[0] +"\r\n";
     }
-    IsWrite = IsWriteCommand(cmd);
     return it->second(argv);    // function(argv)调用function
 }
 
@@ -207,9 +224,35 @@ bool MiniRedis::IsWriteCommand(const std::string& cmd){
 void MiniRedis::AppendLog(const std::string& raw){
     if(aof_fd_ < 0) return;
     ssize_t wr_num = ::write(aof_fd_, raw.data(), raw.size());
-    if(wr_num < 0) {
+    if(wr_num < 0 || wr_num != raw.size()) {
         perror("AOF error");
         return;
     }
     ::fsync(aof_fd_);
+}
+
+bool MiniRedis::LoadAof(const std::string& path){
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if(fd < 0) return true;
+    
+    std::string buf;
+    char tmp[4096];
+    ssize_t n;
+    while((n = ::read(fd, tmp, sizeof(tmp))) > 0){
+        buf.append(tmp, n);
+        std::vector<std::string> argv;
+        AgreementResult prev;
+        while(prev = Agreement(buf, argv) == AgreementResult::OK){
+            handle_command(argv);
+        }
+        if(prev == AgreementResult::Error){
+            perror("AOF loading corrupted");
+            ::close(fd);
+            return false;
+        }
+    }
+    ::close(fd);
+    if(!buf.empty())
+        perror("incomplete tail");
+    return true;
 }

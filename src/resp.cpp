@@ -68,7 +68,7 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv, std:
             argv.push_back(word);
             // 前面的检查已经覆盖最后没有"\r\n"的情况
         }
-        *raw_out = buf.substr(0, cur_byte);
+        if(raw_out != nullptr) *raw_out = buf.substr(0, cur_byte);
         buf.erase(0, cur_byte);
         return AgreementResult::OK;
     }
@@ -97,7 +97,7 @@ AgreementResult Agreement(std::string& buf, std::vector<std::string>& argv, std:
             if(n_flag){
                 if(word.size() != 0) argv.push_back(word);
                 word.clear();
-                *raw_out = buf.substr(0, cur_byte);
+                if(raw_out != nullptr) *raw_out = buf.substr(0, cur_byte);
                 buf.erase(0,cur_byte);
                 return AgreementResult::OK;
             }
