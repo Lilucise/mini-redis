@@ -32,23 +32,31 @@ int worker(){
 
     std::cout << "client_connect OK!" << std::endl;
     
-    const char req[] = "PING\r\n";
-    const size_t req_len = 6;
-    char* rbuf[128];
-    
+    char req[64];   // 请求
+    char rbuf[128]; // 缓存
+
+    // ping
+    //const char req[] = "PING\r\n";
+    //const size_t req_len = 6;
+    //const reply_len = 7;
+    // set
+    const size_t reply_len = 5;
+    long long seq = 0;
+
     while(!stop_flag){
+        size_t req_len = snprintf(req, sizeof(req), "set k%d v%d\r\n", rand() % 1000, static_cast<int>(seq));        
+
         // 向server发送ping
         if(send(conn_fd, req, req_len, 0) == -1){
             perror("send error");
             break;
-        }
+        }   
 
         size_t got = 0;
-        while(got < req_len){
-            size_t recv_B = recv(conn_fd, rbuf + got, req_len + 1 - got, 0); // 接收回复
+        while(got < reply_len){
+            ssize_t recv_B = recv(conn_fd, rbuf + got, reply_len - got, 0); // 接收回复
 
             if(recv_B == 0){
-                perror("recv error");
                 break;
             }
 
@@ -59,6 +67,7 @@ int worker(){
             got += recv_B;
         }
         total_ops++;
+        seq++;
     }
 
     close(conn_fd);

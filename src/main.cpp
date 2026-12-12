@@ -98,10 +98,12 @@ int main(){
 
     // 数据库！
     MiniRedis mini_redis;
-    // 重写
+    if(!mini_redis.LoadAof("appendonly.aof"))
+        perror("aof error");
     // 打开Aof(Append only file)
     if(!mini_redis.OpenAof("appendonly.aof"))
         perror("aof disable");
+    std::cout << "mini-redis open!" << std::endl;
     
     std::cout << "====Initialize Over====" << std::endl;
 

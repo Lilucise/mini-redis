@@ -211,7 +211,7 @@ int64_t MiniRedis::check_time(){
 bool MiniRedis::OpenAof(const std::string& path){
     aof_fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if(aof_fd_ < 0) {
-        perror("open aof error");
+        fprintf(stderr, "[aof] open aof failed\n");
         return false;
     }
     return true;
@@ -225,9 +225,10 @@ void MiniRedis::AppendLog(const std::string& raw){
     if(aof_fd_ < 0) return;
     ssize_t wr_num = ::write(aof_fd_, raw.data(), raw.size());
     if(wr_num < 0 || wr_num != raw.size()) {
-        perror("AOF error");
+        fprintf(stderr, "[aof] loading aof failed\n");
         return;
     }
+    // 可以注释这句用于测试
     ::fsync(aof_fd_);
 }
 
@@ -242,17 +243,17 @@ bool MiniRedis::LoadAof(const std::string& path){
         buf.append(tmp, n);
         std::vector<std::string> argv;
         AgreementResult prev;
-        while(prev = Agreement(buf, argv) == AgreementResult::OK){
+        while( (prev = Agreement(buf, argv)) == AgreementResult::OK){
             handle_command(argv);
         }
         if(prev == AgreementResult::Error){
-            perror("AOF loading corrupted");
+            fprintf(stderr, "[aof] load aborted: corrupted command in file\n");
             ::close(fd);
             return false;
         }
     }
     ::close(fd);
     if(!buf.empty())
-        perror("incomplete tail");
+        fprintf(stderr, "[aof] truncated %zu bytes (incomplete tail)\n", buf.size());
     return true;
 }
