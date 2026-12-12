@@ -361,3 +361,43 @@ Redis单线程扛10万QPS的原因：瓶颈在网络I/O（epoll解决），不�
 - 并发访问需要加锁维护数据一致性，4个worker在锁上排队，还需要额外花费调度开销，这是一个负优化
 - 串行执行能保证命令顺序，和日志顺序一致
 - 当前mini_redis的瓶颈在网络I/O，命令执行效率很高，当前QPS约1.7w/s
+
+## 2026-12-12 W6：AOF 持久化（追加日志 + 重放 + 恢复判决）
+
+### 主要流程
+1. 6.1 规格：日志记原始字节流（原样重放）；白名单 IsWriteCommand（set/del/append/flushall）；执行成功才记（reply[0]!='-'）；铁律顺序 = 执行→判断→记日志→回复
+2. AppendLog：::open(O_WRONLY|O_CREAT|O_APPEND) 拿 fd（选 POSIX 因 ofstream 无 fd 不能 fsync）；write 检查返回值；::fsync 真落盘；fd<0 静默不拦启动
+3. ExecuteCommand(argv, raw) 打包小写化+handle+判决+记日志，main 只喂切片；重放不记日志 = 直接调私有 handle_command
+4. 6.2 LoadAof：open O_RDONLY（ENOENT=首次启动正常）；4096 循环读→Agreement 三态；中段 Error=账本损坏拒载 return false；尾部 Incomplete=截断警告放行；Entry 存绝对截止时间戳→过期跨重启自然成立
+5. 6.3 崩溃测试：T1 写入中 kill -9 → 最后一条完整命令（半条命令进不了 AOF：落盘在 Agreement 切完整之后）；T2 半条命令处决→last 不存在✓
+
+### 问题与解决
+| 问题 | 根因 | 解决 |
+|---|---|---|
+| 空行"\r\n"让服务器崩 | execute_commend 无条件 argv[0] 解引用，空 argv UB | 开头 empty guard；教训：函数入口先验证参数前提 |
+| 重放时崩 | *raw_out 无条件解引用，重放不传第三参 | if(raw_out!=nullptr) 两处 |
+| keys 列出僵尸 key | 惰性删除只在访问时清，遍历不触发 | is_expired 过滤；先攒 body 再拼 *N 头（计数=实际条数） |
+| set ex 大数服务器崩 | stoi("99999999999") 抛 out_of_range 未捕获 | all_digits + 长度>10 防线；教训：解析用户输入先想"会不会抛" |
+| 残尾不报错 | perror 用于业务判决，errno 陈旧打出 ": Success" | 改 fprintf "[aof] truncated %zu bytes"；判据：内核错误用 perror，业务判决用 fprintf |
+| 部分写静默 | write 返回值没检查 | wr_num!=raw.size() 检查 |
+
+### 核心认识
+- kill -9 测不到 fsync 的价值：进程死内核收发室还在；fsync 防的是断电（收发室一起没了）
+- 截断分支是防御纵深非常态：日常残尾被"完整才落盘"挡在门外，它只兜外力破坏（head -c -3 人工验证 ✅ truncated 28 bytes）
+- 每层防御都盼自己永远不上场，但每一层都得在场
+
+## 2026-12-12 W7：压测对比（fsync 成本实证 + everysec）
+
+### 三行对照表（bench_client 自研，4 连接往返）
+| 配置 | QPS | 说明 |
+|---|---|---|
+| PING 无AOF（v0.4基线） | ~17,000 | 纯协议+命令表开销 |
+| SET + AOF + fsync | ~490 | ↓97%：fsync 单项 |
+| SET + AOF 无 fsync | ~13,900 | ↓18%：写命令本身 |
+| SET + everysec（自实现） | 待测 | 预期回到 ~13.9k |
+
+### 核心认识
+- write 只到页缓存；fsync = 强制刷物理介质 + 睡到完成。数据链：内核页缓存→VM边界→NTFS→磁盘缓存flush→闪存，2ms = 一串过路费；内存 100ns / SSD 随机写 100µs / fsync 0.5~10ms，差 4~6 个数量级
+- fsync 是全局串行点：4 连接共享一个 fd 排队，磁盘一秒只肯刷 500 次 → CPU 速度被磁盘速度封顶
+- everysec 本质：把 2ms/次的罚款改成一秒一次的包月，代价=最多丢 1 秒。真 Redis 默认策略的实证复现
+- bench 教训：PING 不进白名单，测 AOF 成本必须打写命令——压测先确认"测的变量真的发生了"
